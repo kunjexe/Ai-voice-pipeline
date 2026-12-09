@@ -1,5 +1,7 @@
 # 🎙️ Real-Time Voice AI Pipeline
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 A low-latency, real-time voice assistant built from scratch — no wrapper libraries, no black-box APIs. Streams audio through a fully async pipeline: **Mic → VAD → STT → LLM → TTS → Speaker**, with interruption handling and latency tracking.
 
 Built as a deep-dive into AI engineering beyond RAG and chatbots.
