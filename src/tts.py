@@ -5,14 +5,15 @@ Supports:
     - ElevenLabs (best quality, paid)
     - Edge TTS (free, decent quality, good for development)
 
-The interface is the same: feed text chunks in, get audio chunks out.
+The interface is the same: feed text in, get PCM audio chunks out.
 """
 
 import asyncio
 import os
-import io
 from dataclasses import dataclass
 from abc import ABC, abstractmethod
+from collections.abc import AsyncGenerator, Callable
+from contextlib import aclosing
 
 
 @dataclass
@@ -33,12 +34,8 @@ class TTSProvider(ABC):
     """Base class for TTS providers."""
 
     @abstractmethod
-    async def synthesize_stream(self, text: str) -> asyncio.Queue:
-        """
-        Convert text to audio, returning chunks via a queue.
-        Queue receives bytes chunks, then None as sentinel.
-        """
-        pass
+    def synthesize_stream(self, text: str) -> AsyncGenerator[bytes, None]:
+        """Convert text to audio, yielding raw 16-bit mono PCM chunks."""
 
 
 class ElevenLabsTTS(TTSProvider):
@@ -47,49 +44,41 @@ class ElevenLabsTTS(TTSProvider):
     ~200-400ms latency with turbo model.
     """
 
+    BASE_URL = "https://api.elevenlabs.io"
+
     def __init__(self, config: TTSConfig):
         self.config = config
         self.api_key = config.elevenlabs_api_key or os.getenv(
             "ELEVENLABS_API_KEY", ""
         )
 
-    async def synthesize_stream(self, text: str) -> asyncio.Queue:
+    async def synthesize_stream(self, text: str) -> AsyncGenerator[bytes, None]:
         import aiohttp
 
-        queue: asyncio.Queue = asyncio.Queue()
-
-        async def _stream():
-            url = (
-                f"https://api.elevenlabs.io/v1/text-to-speech/"
-                f"{self.config.elevenlabs_voice_id}/stream"
-            )
-            headers = {
-                "xi-api-key": self.api_key,
-                "Content-Type": "application/json",
-            }
-            payload = {
-                "text": text,
-                "model_id": self.config.elevenlabs_model,
-                "voice_settings": {
-                    "stability": 0.5,
-                    "similarity_boost": 0.75,
-                },
-                "output_format": "pcm_24000",  # raw PCM, 24kHz
-            }
-            try:
-                async with aiohttp.ClientSession() as session:
-                    async with session.post(
-                        url, json=payload, headers=headers
-                    ) as resp:
-                        async for chunk in resp.content.iter_chunked(4096):
-                            await queue.put(chunk)
-            except Exception as e:
-                print(f"ElevenLabs TTS error: {e}")
-            finally:
-                await queue.put(None)
-
-        asyncio.create_task(_stream())
-        return queue
+        url = (
+            f"{self.BASE_URL}/v1/text-to-speech/"
+            f"{self.config.elevenlabs_voice_id}/stream"
+        )
+        payload = {
+            "text": text,
+            "model_id": self.config.elevenlabs_model,
+            "voice_settings": {"stability": 0.5, "similarity_boost": 0.75},
+        }
+        async with aiohttp.ClientSession() as session:
+            async with session.post(
+                url,
+                # Must be a query parameter: in the body it is ignored and the
+                # API returns MP3, which plays back as noise.
+                params={"output_format": f"pcm_{self.config.sample_rate}"},
+                json=payload,
+                headers={"xi-api-key": self.api_key},
+            ) as resp:
+                if resp.status != 200:
+                    raise RuntimeError(
+                        f"ElevenLabs error {resp.status}: {await resp.text()}"
+                    )
+                async for chunk in resp.content.iter_chunked(4096):
+                    yield chunk
 
 
 class EdgeTTS(TTSProvider):
@@ -101,64 +90,59 @@ class EdgeTTS(TTSProvider):
     def __init__(self, config: TTSConfig):
         self.config = config
 
-    async def synthesize_stream(self, text: str) -> asyncio.Queue:
+    async def synthesize_stream(self, text: str) -> AsyncGenerator[bytes, None]:
         import edge_tts
-        import subprocess
 
-        queue: asyncio.Queue = asyncio.Queue()
+        # MP3 in via stdin, raw PCM out via stdout
+        proc = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-i", "pipe:0",
+            "-f", "s16le", "-ar", str(self.config.sample_rate), "-ac", "1",
+            "pipe:1",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
 
-        async def _stream():
+        async def feed() -> None:
             try:
-                # Start ffmpeg process — MP3 in via stdin, raw PCM out via stdout
-                proc = subprocess.Popen(
-                    [
-                        "ffmpeg", "-i", "pipe:0",
-                        "-f", "s16le", "-ar", "24000", "-ac", "1",
-                        "pipe:1"
-                    ],
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.DEVNULL,
-                )
-
-                # Feed Edge TTS audio chunks into ffmpeg stdin
                 communicate = edge_tts.Communicate(text, self.config.edge_voice)
                 async for chunk in communicate.stream():
                     if chunk["type"] == "audio":
                         proc.stdin.write(chunk["data"])
-                proc.stdin.close()
-
-                # Read converted PCM from ffmpeg stdout
-                while True:
-                    pcm_chunk = proc.stdout.read(4096)
-                    if not pcm_chunk:
-                        break
-                    await queue.put(pcm_chunk)
-
-                proc.wait()
-            except Exception as e:
-                print(f"Edge TTS error: {e}")
+                        await proc.stdin.drain()
             finally:
-                await queue.put(None)
+                proc.stdin.close()  # lets ffmpeg finish, even on error
 
-        asyncio.create_task(_stream())
-        return queue
+        feeder = asyncio.create_task(feed())
+        try:
+            while pcm_chunk := await proc.stdout.read(4096):
+                yield pcm_chunk
+            await feeder  # surface any Edge TTS error
+        finally:
+            feeder.cancel()
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+            await proc.wait()
 
 
 class AudioPlayer:
     """
     Plays audio chunks through the speaker.
-    Tracks what has been played (for interruption handling).
+    To stop playback, cancel the task running play_stream().
     """
 
     def __init__(self, sample_rate: int = 24000):
         self.sample_rate = sample_rate
-        self._is_playing = False
-        self._stop_event = asyncio.Event()
-        self.bytes_played = 0
 
-    async def play_stream(self, audio_queue: asyncio.Queue) -> None:
-        """Play raw PCM audio from a queue."""
+    async def play_stream(
+        self,
+        audio: AsyncGenerator[bytes, None],
+        on_start: Callable[[], None],
+    ) -> None:
+        """Play raw PCM audio, calling on_start when the first chunk plays."""
         import pyaudio
 
         p = pyaudio.PyAudio()
@@ -169,37 +153,37 @@ class AudioPlayer:
             output=True,
             frames_per_buffer=1024,
         )
-
-        self._is_playing = True
-        self._stop_event.clear()
-        self.bytes_played = 0
+        started = False
+        pending = b""
 
         try:
-            while self._is_playing:
-                try:
-                    chunk = await asyncio.wait_for(
-                        audio_queue.get(), timeout=0.1
+            async with aclosing(audio):
+                async for chunk in audio:
+                    # Network chunks can split a 2-byte sample in half
+                    pending += chunk
+                    usable = len(pending) - len(pending) % 2
+                    data, pending = pending[:usable], pending[usable:]
+                    if not data:
+                        continue
+                    if not started:
+                        started = True
+                        on_start()
+
+                    write = asyncio.get_running_loop().run_in_executor(
+                        None, stream.write, data
                     )
-                except asyncio.TimeoutError:
-                    if self._stop_event.is_set():
-                        break
-                    continue
-
-                if chunk is None:
-                    break
-                if self._stop_event.is_set():
-                    break
-
-                await asyncio.get_event_loop().run_in_executor(
-                    None, stream.write, chunk
-                )
-                self.bytes_played += len(chunk)
-
+                    try:
+                        await asyncio.shield(write)
+                    except asyncio.CancelledError:
+                        # Closing the stream mid-write can crash PortAudio;
+                        # one chunk is under 100ms, so let it finish.
+                        await asyncio.wait([write])
+                        raise
         finally:
-            self._is_playing = False
             stream.stop_stream()
             stream.close()
             p.terminate()
+
 
 def get_tts_provider(config: TTSConfig) -> TTSProvider:
     """Factory function to get the right TTS provider."""
@@ -209,3 +193,4 @@ def get_tts_provider(config: TTSConfig) -> TTSProvider:
         return EdgeTTS(config)
     else:
         raise ValueError(f"Unknown TTS provider: {config.provider}")
+
