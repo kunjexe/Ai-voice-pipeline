@@ -1,0 +1,27 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install system packages
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg portaudio19-dev
+      - name: Install Python packages
+        # CPU-only torch: the default Linux build pulls in gigabytes of CUDA
+        run: pip install -r requirements.txt pytest --extra-index-url https://download.pytorch.org/whl/cpu
+      - name: Run tests
+        run: python -m pytest -v
