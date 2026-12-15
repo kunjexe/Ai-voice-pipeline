@@ -40,7 +40,6 @@ Each reply streams. TTS starts speaking the first sentence while the LLM is stil
 - Streaming LLM responses with sentence chunking
 - Text-to-Speech (Edge TTS free / ElevenLabs)
 - Interruption handling with state machine
-- Browser-based UI via WebSocket
 - Per-turn latency metrics (STT, LLM, TTS breakdown)
 
 ## Tech Stack
@@ -51,13 +50,9 @@ Each reply streams. TTS starts speaking the first sentence while the LLM is stil
 | STT | OpenAI Whisper / Deepgram | Whisper for free local dev, Deepgram for production latency |
 | LLM | Claude (Anthropic) | Streaming API, strong instruction following |
 | TTS | Edge TTS / ElevenLabs | Edge is free for dev, ElevenLabs for production |
-| Server | FastAPI + WebSocket | Async-native, built-in WebSocket support |
-| Frontend | Vanilla JS + Web Audio API | No build step, direct mic access |
 | Audio | PyAudio + ffmpeg | PyAudio for capture/playback, ffmpeg for format conversion |
 
 ## Getting Started
-
-### Local (CLI mode)
 
 ```bash
 # Clone
@@ -82,30 +77,10 @@ pip install pytest
 python -m pytest
 ```
 
-### Browser mode
-
-```bash
-pip install fastapi uvicorn[standard]
-uvicorn server:app --reload --port 8000
-# Open http://localhost:8000
-```
-
-### Deploy (Railway)
-
-```bash
-# Push to GitHub, then:
-# 1. railway.app → New Project → Deploy from GitHub
-# 2. Add env var: ANTHROPIC_API_KEY
-# 3. Deploy
-```
-
 ## Project Structure
 
 ```
 ├── main.py                # CLI entry point
-├── server.py              # FastAPI WebSocket server
-├── frontend/
-│   └── index.html         # Browser UI
 ├── src/
 │   ├── state.py           # State machine + conversation context
 │   ├── audio_capture.py   # Mic input + Silero VAD
@@ -113,9 +88,8 @@ uvicorn server:app --reload --port 8000
 │   ├── llm.py             # Claude streaming + sentence chunking
 │   ├── tts.py             # Text-to-speech (Edge / ElevenLabs)
 │   └── pipeline.py        # Async pipeline orchestrator
-├── Dockerfile
-├── railway.toml
-└── requirements-server.txt
+├── tests/
+└── requirements.txt
 ```
 
 ## Latency Breakdown
