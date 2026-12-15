@@ -8,13 +8,12 @@ Emits events:
     - on_speech_chunk(audio_bytes): partial audio while user is speaking
 """
 
-import asyncio
 import collections
 import numpy as np
 import torch
-import wave
-import io
 from dataclasses import dataclass
+
+from silero_vad import load_silero_vad
 
 
 @dataclass
@@ -66,12 +65,7 @@ class VoiceActivityDetector:
         self.config = config or VADConfig()
 
         # Load Silero VAD
-        self.model, _ = torch.hub.load(
-            repo_or_dir="snakers4/silero-vad",
-            model="silero_vad",
-            trust_repo=True,
-        )
-        self.model.eval()
+        self.model = load_silero_vad()
 
         # State
         self._is_speaking = False
@@ -123,8 +117,8 @@ class VoiceActivityDetector:
                     self._is_speaking = True
                     self._silence_count = 0
                     # Include pre-buffer so we don't clip word starts
+                    # (the current chunk is already in it)
                     self._speech_chunks = list(self._pre_buffer)
-                    self._speech_chunks.append(audio_bytes)
                     self._pre_buffer.clear()
                     return {"event": "speech_start"}
             else:
@@ -149,14 +143,3 @@ class VoiceActivityDetector:
                 self._silence_count = 0
 
             return {"event": "speech_chunk", "audio": audio_bytes}
-
-
-def audio_bytes_to_wav(audio_bytes: bytes, config: VADConfig) -> bytes:
-    """Convert raw PCM bytes to WAV format (needed for some STT APIs)."""
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as wf:
-        wf.setnchannels(config.channels)
-        wf.setsampwidth(2)  # 16-bit = 2 bytes
-        wf.setframerate(config.sample_rate)
-        wf.writeframes(audio_bytes)
-    return buf.getvalue()

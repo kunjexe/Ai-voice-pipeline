@@ -3,6 +3,7 @@ Voice Agent — entry point.
 
 Usage:
     python main.py
+    python main.py --no-interruptions   # when using speakers, not headphones
 
 Required environment variables:
     ANTHROPIC_API_KEY    — for Claude LLM
@@ -11,15 +12,13 @@ Required environment variables:
 
 Install:
     pip install -r requirements.txt
-    # For Edge TTS (free): pip install edge-tts
-    # For Whisper (free):  pip install openai-whisper
 """
 
+import argparse
 import asyncio
 import os
 from dotenv import load_dotenv
 
-from src.state import AgentContext
 from src.audio_capture import VADConfig
 from src.stt import STTConfig
 from src.llm import LLMConfig
@@ -29,6 +28,15 @@ from src.pipeline import VoiceAgentPipeline
 
 def main():
     load_dotenv()
+
+    parser = argparse.ArgumentParser(description="Real-time voice agent")
+    parser.add_argument(
+        "--no-interruptions",
+        action="store_true",
+        help="ignore the mic while the agent talks (use this with speakers, "
+        "otherwise the agent hears itself and interrupts its own reply)",
+    )
+    args = parser.parse_args()
 
     # --- Configuration ---
     vad_config = VADConfig(
@@ -63,6 +71,7 @@ def main():
         stt_config=stt_config,
         llm_config=llm_config,
         tts_config=tts_config,
+        allow_interruptions=not args.no_interruptions,
     )
 
     print("=" * 50)

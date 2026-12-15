@@ -51,10 +51,11 @@ class AgentContext:
 
     # Timing metrics
     user_stop_speaking_ts: float | None = None
+    stt_done_ts: float | None = None
+    first_sentence_ts: float | None = None
     first_audio_byte_ts: float | None = None
 
-    # Audio buffer for current TTS playback (needed for interruption)
-    pending_tts_text: str = ""
+    # Sentences whose playback has started this turn (needed for interruption)
     spoken_tts_text: str = ""
 
     # Event for signaling components
@@ -74,6 +75,14 @@ class AgentContext:
     async def wait_for_state_change(self) -> AgentState:
         await self._state_change_event.wait()
         return self.state
+
+    def start_turn(self) -> None:
+        """Reset per-turn data. Call when the user stops speaking."""
+        self.user_stop_speaking_ts = time.time()
+        self.stt_done_ts = None
+        self.first_sentence_ts = None
+        self.first_audio_byte_ts = None
+        self.spoken_tts_text = ""
 
     def add_user_turn(self, text: str) -> None:
         self.history.append(ConversationTurn(role="user", content=text))
@@ -104,3 +113,19 @@ class AgentContext:
         if self.user_stop_speaking_ts and self.first_audio_byte_ts:
             return (self.first_audio_byte_ts - self.user_stop_speaking_ts) * 1000
         return None
+
+    def latency_report(self) -> str | None:
+        """Per-stage latency, or None if the turn never produced audio."""
+        marks = (
+            self.user_stop_speaking_ts,
+            self.stt_done_ts,
+            self.first_sentence_ts,
+            self.first_audio_byte_ts,
+        )
+        if None in marks:
+            return None
+        stt, llm, tts = ((b - a) * 1000 for a, b in zip(marks, marks[1:]))
+        return (
+            f"TTFB: {self.ttfb_ms:.0f}ms "
+            f"(STT {stt:.0f} + LLM first sentence {llm:.0f} + TTS {tts:.0f})"
+        )

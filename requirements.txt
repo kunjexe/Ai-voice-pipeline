@@ -1,10 +1,11 @@
 pyaudio==0.2.14
-numpy==1.26.4
-websockets==12.0
-aiohttp==3.9.5
-python-dotenv==1.0.1
-silero-vad==5.1
-torch==2.3.0
-anthropic==0.49.0
-asyncio-mqtt==0.16.2
-rich==13.7.1
+numpy==2.5.5
+torch==2.15.0
+silero-vad==6.3
+websockets==17.4
+aiohttp==3.14.5
+python-dotenv==1.2.4
+anthropic==2.21.0
+# Free, no-key defaults
+edge-tts==7.4.2
+openai-whisper==20250625

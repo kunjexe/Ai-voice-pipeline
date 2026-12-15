@@ -9,9 +9,9 @@ Why Deepgram over Whisper:
 You can swap this for Whisper if you want fully local.
 """
 
-import asyncio
 import json
 import os
+import threading
 import websockets
 from dataclasses import dataclass
 
@@ -50,7 +50,8 @@ class DeepgramSTT:
     Usage:
         stt = DeepgramSTT(config)
         async with stt.connect() as session:
-            session.send_audio(chunk)  # feed audio chunks
+            await session.send_audio(chunk)  # feed audio chunks
+            await session.finish()
             async for transcript in session.transcripts():
                 print(transcript)
     """
@@ -69,72 +70,42 @@ class STTSession:
 
     def __init__(self, config: STTConfig):
         self.config = config
-        self._ws: websockets.WebSocketClientProtocol | None = None
-        self._transcript_queue: asyncio.Queue[dict] = asyncio.Queue()
-        self._receive_task: asyncio.Task | None = None
+        self._ws = None
 
     async def __aenter__(self) -> "STTSession":
-        headers = {"Authorization": f"Token {self.config.api_key}"}
         self._ws = await websockets.connect(
             self.config.ws_url,
-            additional_headers=headers,
+            additional_headers={"Authorization": f"Token {self.config.api_key}"},
         )
-        # Start receiving transcripts in the background
-        self._receive_task = asyncio.create_task(self._receive_loop())
         return self
 
     async def __aexit__(self, *args) -> None:
-        if self._ws:
-            # Send close message to Deepgram
-            await self._ws.send(json.dumps({"type": "CloseStream"}))
-            if self._receive_task:
-                self._receive_task.cancel()
-                try:
-                    await self._receive_task
-                except asyncio.CancelledError:
-                    pass
-            await self._ws.close()
+        await self._ws.close()
 
     async def send_audio(self, audio_bytes: bytes) -> None:
-        """Send raw audio bytes to Deepgram."""
-        if self._ws:
-            await self._ws.send(audio_bytes)
+        """Send raw PCM audio (matching config.encoding) to Deepgram."""
+        await self._ws.send(audio_bytes)
 
-    async def _receive_loop(self) -> None:
-        """Background task: read Deepgram messages and queue transcripts."""
-        try:
-            async for msg in self._ws:
-                data = json.loads(msg)
-                if data.get("type") == "Results":
-                    channel = data.get("channel", {})
-                    alternatives = channel.get("alternatives", [])
-                    if alternatives:
-                        transcript = alternatives[0].get("transcript", "")
-                        is_final = data.get("is_final", False)
-                        if transcript.strip():
-                            await self._transcript_queue.put(
-                                {
-                                    "text": transcript,
-                                    "is_final": is_final,
-                                    "confidence": alternatives[0].get(
-                                        "confidence", 0.0
-                                    ),
-                                }
-                            )
-        except websockets.ConnectionClosed:
-            pass
+    async def finish(self) -> None:
+        """
+        Tell Deepgram there is no more audio. It transcribes what it has left,
+        sends the final results, then closes the connection.
+        """
+        await self._ws.send(json.dumps({"type": "CloseStream"}))
 
     async def transcripts(self):
-        """Async generator yielding transcript results."""
-        while True:
-            try:
-                result = await asyncio.wait_for(
-                    self._transcript_queue.get(), timeout=5.0
-                )
-                yield result
-            except asyncio.TimeoutError:
-                # No transcript for 5 seconds — probably done
-                break
+        """Yield transcript results until Deepgram closes the connection."""
+        async for msg in self._ws:
+            data = json.loads(msg)
+            if data.get("type") != "Results":
+                continue
+            alternatives = data.get("channel", {}).get("alternatives", [])
+            if alternatives and alternatives[0].get("transcript", "").strip():
+                yield {
+                    "text": alternatives[0]["transcript"],
+                    "is_final": data.get("is_final", False),
+                    "confidence": alternatives[0].get("confidence", 0.0),
+                }
 
 
 class OfflineSTT:
@@ -145,6 +116,9 @@ class OfflineSTT:
     """
 
     def __init__(self):
+        # An interrupted turn leaves its transcription thread running, and the
+        # model isn't safe to use from two threads at once.
+        self._lock = threading.Lock()
         # Lazy import — whisper is optional
         try:
             import whisper
@@ -155,14 +129,14 @@ class OfflineSTT:
     def transcribe(self, audio_bytes: bytes, sample_rate: int = 16000) -> str:
         """Transcribe a complete audio segment."""
         import numpy as np
-        import whisper
 
         audio_int16 = np.frombuffer(audio_bytes, dtype=np.int16)
         audio_float = audio_int16.astype(np.float32) / 32768.0
 
-        result = self.model.transcribe(
-            audio_float,
-            language="en",
-            fp16=False,
-        )
+        with self._lock:
+            result = self.model.transcribe(
+                audio_float,
+                language="en",
+                fp16=False,
+            )
         return result["text"].strip()

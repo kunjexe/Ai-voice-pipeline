@@ -23,7 +23,7 @@ Built as a deep-dive into AI engineering beyond RAG and chatbots.
               └─────────────────────────┘
 ```
 
-Everything streams. The LLM starts generating before STT finishes. TTS starts speaking the first sentence while the LLM is still generating the rest.
+Each reply streams. TTS starts speaking the first sentence while the LLM is still generating the rest.
 
 ## Key Engineering Decisions
 
@@ -66,15 +66,20 @@ cd Ai-voice-pipeline
 
 # Setup
 brew install portaudio ffmpeg        # macOS
-python3 -m venv venv
+python3 -m venv venv                 # Python 3.11+
 source venv/bin/activate
-pip install pyaudio numpy torch silero-vad anthropic edge-tts python-dotenv websockets aiohttp openai-whisper
+pip install -r requirements.txt
 
 # Configure
 echo "ANTHROPIC_API_KEY=your-key-here" > .env
 
-# Run
+# Run (use headphones, or the agent hears itself and interrupts its own reply)
 python main.py
+python main.py --no-interruptions    # for speakers: no interrupting mid-reply
+
+# Test (no API keys or mic needed)
+pip install pytest
+python -m pytest
 ```
 
 ### Browser mode
@@ -127,8 +132,8 @@ uvicorn server:app --reload --port 8000
 
 1. User starts speaking while agent is talking
 2. TTS playback stops immediately
-3. Audio buffer is flushed
-4. Conversation history is patched — only what was actually spoken is recorded
+3. LLM generation and speech synthesis are cancelled
+4. Conversation history is patched — only the sentences that started playing are recorded
 5. Agent transitions to LISTENING for the new input
 
 This is the hardest part of voice AI and where most implementations break.
